@@ -29,6 +29,7 @@ export type CategoryExposure = {
   category: Record<string, number>;
   family: Record<string, number>;
   bucket: Record<string, number>;
+  themeDays?: Partial<Record<DailyRotationTheme, number>>;
 };
 
 export const EMPTY_CATEGORY_EXPOSURE: CategoryExposure = { category: {}, family: {}, bucket: {} };
@@ -38,12 +39,12 @@ export const EMPTY_CATEGORY_EXPOSURE: CategoryExposure = { category: {}, family:
 const FAMILIAR_CATEGORY_IDS = new Set([
   "land", "population", "density", "unwpp:lowest-pop-density",
   "gdp", "gdpPc", "militarySpend", "life",
-  "natural-earth:northernmost-country", "natural-earth:southernmost-country",
+  "natural-earth:northernmost", "natural-earth:southernmost",
   "natural-earth-capital:northernmost-capital",
   "natural-earth-capital:southernmost-capital",
   "natural-earth-capital:capital-closest-equator",
   "natural-earth:most-land-neighbors",
-  "natural-earth:longest-land-border",
+  "natural-earth:land-border",
   "koppen-geiger:desert-share", "koppen-geiger:tropical-rainforest-share",
   "koppen-geiger:polar-share",
 ]);
@@ -58,6 +59,29 @@ export function familiarBoardBonus(categories: Category[], difficulty: DailyDiff
   const first = difficulty === "easy" ? 6 : difficulty === "normal" ? 12 : 16;
   const second = difficulty === "easy" ? 0 : difficulty === "normal" ? 5 : 8;
   return (count > 0 ? first : 0) + (count > 1 ? second : 0);
+}
+
+/** Editorial rotation, separate from semantic compatibility and category eligibility. */
+export type DailyRotationTheme = "world-cup" | "development-milestone";
+
+export function dailyRotationTheme(category: Category): DailyRotationTheme | undefined {
+  if (category.source === "fifa" || category.id.startsWith("sports:fifa-")) return "world-cup";
+  if (category.source === "worldbankhistory" || category.id.startsWith("history:worldbank-")) return "development-milestone";
+  return undefined;
+}
+
+function dailyThemePenalty(category: Category, exposure?: CategoryExposure) {
+  const theme = dailyRotationTheme(category);
+  if (!theme) return 0;
+  const days = exposure?.themeDays?.[theme] ?? 0;
+  // Soft targets over four weeks. The only sports question remains playable.
+  const target = theme === "world-cup" ? 3 : 8;
+  return Math.min(56, Math.max(0, days - target + 1) * 7);
+}
+
+export function dailyFamiliarityBonus(familiarCount: number, difficulty: DailyDifficulty) {
+  if (familiarCount < 1) return 0;
+  return 15 + (difficulty === "expert" && familiarCount >= 2 ? 14 : 0);
 }
 
 function positiveScore(value: number | undefined, fallback: number) {
@@ -92,7 +116,7 @@ const UNDERREPRESENTED_BUCKET_BOOST: Partial<Record<WorldKnowledgeBucket, number
   "food-agriculture": -3,
 };
 
-export function worldKnowledgeBucket(category: Category): WorldKnowledgeBucket {
+export function worldKnowledgeBucket(category: Category, daily = false): WorldKnowledgeBucket {
   const domain = broadDomain(category);
   const cluster = knowledgeCluster(category);
   const family = category.family.toLowerCase();
@@ -101,7 +125,14 @@ export function worldKnowledgeBucket(category: Category): WorldKnowledgeBucket {
   if (/\bsport|world cup|fifa|olympic|paralympic|football|soccer\b/.test(text) || domain === "sports") return "sports";
   if (domain === "history" || /histor|chronolog|suffrage|independence|constitution-year|admission-date|milestone/.test(text)) return "history";
   if (["government", "politics", "civics"].includes(domain) || /government|parliament|election|constitution|civic|politic/.test(text)) return "government-civics";
-  if (["religion", "culture", "language"].includes(domain) || /relig|language|culture|heritage|ethnolingu|linguistic/.test(text)) return "culture-language-religion";
+  // Preserve the bucket mapping used by deterministic Random seeds. For Daily
+  // rotation, recognize explicit food/trade domains before loose name matches.
+  const culturePattern = daily
+    ? /relig|language|\bcultur(?:e|al)\b|heritage|ethnolingu|linguistic/
+    : /relig|language|culture|heritage|ethnolingu|linguistic/;
+  if (["religion", "culture", "language"].includes(domain) || culturePattern.test(text)) return "culture-language-religion";
+  if (daily && (domain === "trade" || /\b(?:exports?|imports?|trade|comtrade)\b/.test(text))) return "trade";
+  if (daily && ["agriculture", "food", "food-consumption", "consumption", "crops", "livestock"].includes(domain)) return "food-agriculture";
   if (["geology", "natural-hazards"].includes(domain) || /geolog|volcan|earthquake|tsunami|seismic|tectonic/.test(text)) return "geology-natural-hazards";
   if (["physical-geography", "geography", "land"].includes(domain) || /geograph|terrain|elevation|coast|river|lake|border|neighbor|glaciat/.test(text)) return "physical-geography";
   if (["climate", "environment", "energy", "resources", "freshwater"].includes(domain) || /climate|environment|freshwater|water-resource|energy|resource|forest|emission/.test(text)) return "climate-environment-resources";
@@ -128,9 +159,9 @@ export function generationPriority(category: Category): GenerationPriority {
   return "standard";
 }
 
-export function priorityScore(category: Category, difficulty: DailyDifficulty) {
+export function priorityScore(category: Category, difficulty: DailyDifficulty, daily = false) {
   const priority = generationPriority(category);
-  const bucketBoost = UNDERREPRESENTED_BUCKET_BOOST[worldKnowledgeBucket(category)] ?? 0;
+  const bucketBoost = UNDERREPRESENTED_BUCKET_BOOST[worldKnowledgeBucket(category, daily)] ?? 0;
   const difficultyWeight = difficulty === "easy" ? 1 : difficulty === "normal" ? .8 : .55;
   const base = difficulty === "easy"
     ? (priority === "anchor" ? 8 : priority === "standard" ? 2 : -5)
@@ -149,14 +180,14 @@ export function categoryRecencyPenalty(category: Category, exposure?: CategoryEx
   if (!exposure) return 0;
   const exact = Math.max(0, exposure.category[category.id] ?? 0);
   const family = Math.max(0, exposure.family[semanticFamily(category)] ?? 0);
-  const bucket = Math.max(0, exposure.bucket[worldKnowledgeBucket(category)] ?? 0);
-  return exact * 1.4 + family * .34 + bucket * .045;
+  const bucket = Math.max(0, exposure.bucket[worldKnowledgeBucket(category, true)] ?? 0);
+  return exact * 1.4 + family * .34 + bucket * .045 + dailyThemePenalty(category, exposure);
 }
 
-export function bucketSpreadScore(categories: Category[]) {
+export function bucketSpreadScore(categories: Category[], daily = false) {
   const counts = new Map<WorldKnowledgeBucket, number>();
   for (const category of categories) {
-    const bucket = worldKnowledgeBucket(category);
+    const bucket = worldKnowledgeBucket(category, daily);
     counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   }
   const distinct = counts.size;
@@ -172,7 +203,9 @@ export function bucketSpreadScore(categories: Category[]) {
 export function anchorExposureScore(category: Category, exposure?: CategoryExposure) {
   const exact = Math.max(0, exposure?.category[category.id] ?? 0);
   const family = Math.max(0, exposure?.family[semanticFamily(category)] ?? 0);
-  const bucket = Math.max(0, exposure?.bucket[worldKnowledgeBucket(category)] ?? 0);
+  const key = worldKnowledgeBucket(category, Boolean(exposure));
+  const bucket = Math.max(0, exposure?.bucket[key] ?? 0);
   const priority = generationPriority(category) === "anchor" ? 2.5 : generationPriority(category) === "specialty" ? -1 : 0;
-  return -exact * 4.5 - family * .55 - bucket * .08 + (UNDERREPRESENTED_BUCKET_BOOST[worldKnowledgeBucket(category)] ?? 0) + priority;
+  return -exact * 4.5 - family * .55 - bucket * .08 - dailyThemePenalty(category, exposure) * 2
+    + (UNDERREPRESENTED_BUCKET_BOOST[key] ?? 0) + priority;
 }

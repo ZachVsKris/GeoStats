@@ -72,9 +72,27 @@ async function main() {
   const historyEnd = service.indexOf('async function loadRecentCategoryExposure', historyStart);
   assert.ok(historyStart > 0 && historyEnd > historyStart);
   const historyModule = { exports: {} };
-  new Function('exports', 'deserializeRound', 'semanticFamily', 'worldKnowledgeBucket', ts.transpileModule(service.slice(historyStart, historyEnd), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)(historyModule.exports, deserializeRound, load('lib/gameRules.ts').semanticFamily, load('lib/categoryGeneration.ts').worldKnowledgeBucket);
+  const { categoryRecencyPenalty, dailyRotationTheme, isFamiliarCategory, worldKnowledgeBucket } = load('lib/categoryGeneration.ts');
+  new Function('exports', 'deserializeRound', 'semanticFamily', 'worldKnowledgeBucket', 'dailyRotationTheme', ts.transpileModule(service.slice(historyStart, historyEnd), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)(historyModule.exports, deserializeRound, load('lib/gameRules.ts').semanticFamily, worldKnowledgeBucket, dailyRotationTheme);
   assert.equal(Object.keys(historyModule.exports.recentCountryExposureFromRows([historicalRow])).length, 8);
   assert.equal(Object.keys(historyModule.exports.recentCategoryExposureFromRows([historicalRow]).category).length, 6);
+  const dates = [0, 1, 1, 7, 27, 28].map(daysAgo => ({
+    ...historicalRow, challenge_date: new Date(Date.UTC(2026, 8, 29 - daysAgo)).toISOString().slice(0, 10),
+  }));
+  const month = Array.from({length: 29}, (_, i) => ({
+    challenge_date: new Date(Date.UTC(2026, 8, 29 - i)).toISOString().slice(0, 10),
+    board_payload: null,
+  }));
+  const recent = historyModule.exports.recentCategoryExposureFromRows([...month, ...dates], 28);
+  assert.equal(recent.themeDays['development-milestone'], 4, 'count distinct dates across modes and exclude day 29');
+  const milestone = historicalRound.categories.find(({category}) => dailyRotationTheme(category)).category;
+  assert.ok(categoryRecencyPenalty(milestone, {...recent, themeDays: {'development-milestone': 14}}) >
+    categoryRecencyPenalty(milestone, recent), 'frequent related questions should incur extra rotation pressure');
+  for (const id of ['natural-earth:northernmost', 'natural-earth:southernmost', 'natural-earth:land-border']) {
+    assert.ok(isFamiliarCategory({id}), id);
+  }
+  const mules = historicalRound.categories.find(({category}) => category.name.includes('mule')).category;
+  assert.equal(worldKnowledgeBucket(mules, true), 'food-agriculture');
   }
 
   const { safeRelativePath, safeAuthNext } = load('lib/authRedirect.ts');

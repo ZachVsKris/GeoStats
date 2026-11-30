@@ -28,7 +28,7 @@ import {
 import { generationProfiles } from "./generationProfiles";
 import { candidateKeepsValuesSeparated } from "./roundValueRules";
 import {
-  anchorExposureScore, bucketSpreadScore, categoryAppealBonus, categoryRecencyPenalty, categorySubsetExposureBoost, familiarBoardBonus, isFamiliarCategory, priorityScore, worldKnowledgeBucket,
+  anchorExposureScore, bucketSpreadScore, categoryAppealBonus, categoryRecencyPenalty, categorySubsetExposureBoost, dailyFamiliarityBonus, familiarBoardBonus, isFamiliarCategory, priorityScore, worldKnowledgeBucket,
   type CategoryExposure,
 } from "./categoryGeneration";
 import { loadCachedPuzzleWarehouseSnapshot } from "./puzzleWarehouseSnapshot";
@@ -154,7 +154,7 @@ function weightedAnchorSample(
   const rng = seededRandom(`ANCHOR-${seed}`);
   const byBucket = new Map<string, RoundCategory[]>();
   for (const dataset of pool) {
-    const bucket = worldKnowledgeBucket(dataset.category);
+    const bucket = worldKnowledgeBucket(dataset.category, Boolean(recentCategoryExposure));
     const items = byBucket.get(bucket) ?? [];
     items.push(dataset);
     byBucket.set(bucket, items);
@@ -163,13 +163,21 @@ function weightedAnchorSample(
   const picked: RoundCategory[] = [];
   const pickedIds = new Set<string>();
   while (picked.length < count) {
-    const buckets = [...byBucket.entries()]
+    const availableBuckets = [...byBucket.entries()]
       .map(([bucket, datasets]) => ({
         bucket,
         datasets: datasets.filter((dataset) => !pickedIds.has(dataset.category.id)),
       }))
       .filter((entry) => entry.datasets.length > 0);
-    if (!buckets.length) break;
+    if (!availableBuckets.length) break;
+    // Give part of the Daily candidate pool a familiar starting point. The
+    // remaining slots still sample the full catalog and can rescue hard dates.
+    const familiarBuckets = recentCategoryExposure && picked.length % 3 === 0
+      ? availableBuckets.map((entry) => ({
+        ...entry, datasets: entry.datasets.filter((dataset) => isFamiliarCategory(dataset.category)),
+      })).filter((entry) => entry.datasets.length)
+      : [];
+    const buckets = familiarBuckets.length ? familiarBuckets : availableBuckets;
 
     const bucketWeights = buckets.map((entry) => {
       const observed = Math.max(0, recentCategoryExposure?.bucket[entry.bucket] ?? 0);
@@ -349,15 +357,20 @@ function optionScore(
   const selectedDomains = new Set(selected.map((item) => broadDomain(item.category)));
   const selectedClusters = new Set(selected.map((item) => knowledgeCluster(item.category)));
   const selectedSources = new Set(selected.map((item) => item.category.source));
+  const familiarBefore = recentCategoryExposure && isFamiliarCategory(category)
+    ? selected.filter((item) => isFamiliarCategory(item.category)).length
+    : undefined;
   return (
     (selectedTypes.has(roundType(category)) ? 0 : 15)
     + (selectedMeasures.has(measureKind(category)) ? 0 : 4)
     + (selectedDomains.has(broadDomain(category)) ? 0 : 10)
     + (selectedClusters.has(knowledgeCluster(category)) ? 0 : 5)
     + (selectedSources.has(category.source) ? 0 : 7)
-    + priorityScore(category, config.difficulty)
+    + priorityScore(category, config.difficulty, Boolean(recentCategoryExposure))
     + categoryAppealBonus(category)
-    + bucketSpreadScore([...selected.map((item) => item.category), category]) * .55
+    + (familiarBefore === undefined ? 0
+      : dailyFamiliarityBonus(familiarBefore + 1, config.difficulty) - dailyFamiliarityBonus(familiarBefore, config.difficulty))
+    + bucketSpreadScore([...selected.map((item) => item.category), category], Boolean(recentCategoryExposure)) * .55
     - categoryRecencyPenalty(category, recentCategoryExposure)
     + categorySubsetExposureBoost(category, recentCategoryExposure)
     + scoreCategoryQuality(dataset).score / 24
@@ -436,6 +449,21 @@ function chooseCategorySet(
   return search(selected.length);
 }
 
+function orderCountryCandidates<T>(
+  items: T[],
+  idFor: (item: T) => string,
+  rng: Rng,
+  exposure?: Record<string, number>,
+) {
+  if (!exposure) return shuffle(items, rng);
+  // Every eligible country can still be tried. Seeded noise keeps the search
+  // from always picking the same few unused countries.
+  return items.map((item) => ({
+    item,
+    priority: rng() - .38 * Math.log1p(Math.max(0, exposure[idFor(item)] ?? 0)),
+  })).sort((left, right) => right.priority - left.priority).map(({ item }) => item);
+}
+
 function findDistinctWinners(
   categories: RoundCategory[],
   countries: CountryInfo[],
@@ -443,6 +471,7 @@ function findDistinctWinners(
   config: RoundConfig,
   deadline: number,
   existingRounds: Round[] = [],
+  recentCountryExposure?: Record<string, number>,
 ) {
   const rng = seededRandom(seed);
   const countryById = new Map(countries.map((country) => [country.id, country]));
@@ -452,11 +481,13 @@ function findDistinctWinners(
   const completeIds = new Set(completeCountries.map((country) => country.id));
   const candidates = categories.map((category) => {
     const limit = strongestGlobalWinnerRankForCategory(category.category, category.ranked.length);
-    return shuffle(
+    return orderCountryCandidates(
       category.ranked
         .filter((row) => row.globalRank <= limit && completeIds.has(row.countryId))
         .map((row) => row.countryId),
+      (id) => id,
       rng,
+      recentCountryExposure,
     );
   });
   if (candidates.some((items) => !items.length)) return null;
@@ -526,7 +557,7 @@ function findDistinctWinners(
   // with decoyCount=0 would add an unwanted fifth country and reject the round.
   if (config.decoyCount === 0) return { winners, decoys: [] };
 
-  const decoyCandidates = shuffle(completeCountries, rng)
+  const decoyCandidates = orderCountryCandidates(completeCountries, (country) => country.id, rng, recentCountryExposure)
     .filter((country) => !used.has(country.id) && categories.every((category, index) => {
       const winnerValue = observationValue(category, winners[index]);
       const candidateValue = observationValue(category, country.id);
@@ -664,10 +695,19 @@ function candidateFromRound(
   score: number,
   recentCountryExposure?: Record<string, number>,
   recentCategoryExposure?: CategoryExposure,
+  difficulty?: DailyDifficulty,
 ): RoundCandidate {
+  const familiarCount = recentCategoryExposure && difficulty
+    ? round.categories.filter(({ category }) => isFamiliarCategory(category)).length : 0;
+  // Preserve one recognizable entry point while rotating the other countries.
+  // Population is only a proxy, so this is a bonus rather than an eligibility rule.
+  const familiarCountryBonus = recentCountryExposure && round.bank.some((country) => (country.population ?? 0) >= 50_000_000)
+    ? difficulty === "easy" ? 12 : difficulty === "normal" ? 6 : 0
+    : 0;
   return {
     round,
-    score: score - recentCountryPenalty(round, recentCountryExposure) - recentCategoryPenalty(round, recentCategoryExposure),
+    score: score - recentCountryPenalty(round, recentCountryExposure) - recentCategoryPenalty(round, recentCategoryExposure)
+      + (difficulty ? dailyFamiliarityBonus(familiarCount, difficulty) : 0) + familiarCountryBonus,
     categorySignature: round.categories.map((dataset) => dataset.category.id).sort().join("|"),
     countrySignature: round.bank.map((country) => country.id).sort().join("|"),
   };
@@ -763,7 +803,12 @@ function composeRoundCandidates(
     if (attempted.has(signature)) continue;
     attempted.add(signature);
 
-    const solution = findDistinctWinners(categorySet, countries, `${seed}:countries:${attempt}`, config, deadline, existingRounds);
+    const countrySeed = `${seed}:countries:${attempt}`;
+    const preferredExposure = attempt % 4 === 3 ? undefined : recentCountryExposure;
+    const solution = findDistinctWinners(categorySet, countries, countrySeed, config, deadline, existingRounds, preferredExposure)
+      ?? (preferredExposure && Date.now() < deadline
+        ? findDistinctWinners(categorySet, countries, countrySeed, config, deadline, existingRounds)
+        : null);
     if (!solution) {
       winnerSearchFailures += 1;
       continue;
@@ -782,7 +827,7 @@ function composeRoundCandidates(
       validationFailures += 1;
       continue;
     }
-    candidates.push(candidateFromRound(round, scoreBoard(round, config).overall, recentCountryExposure, recentCategoryExposure));
+    candidates.push(candidateFromRound(round, scoreBoard(round, config).overall, recentCountryExposure, recentCategoryExposure, config.difficulty));
     // Feasibility audits need one complete validated witness, not a ranked pool.
     // Production generation keeps its full search and selection by default.
     if (firstFeasibleOnly) break;

@@ -14,7 +14,8 @@ const {RULES_VERSION,DATASET_VERSION,CATEGORY_SET_VERSION}=load('lib/version.ts'
 const service=fs.readFileSync('lib/dailyBoardService.ts','utf8');
 const start=service.indexOf('export function recentCountryExposureFromRows'),end=service.indexOf('async function loadRecentCategoryExposure',start);
 assert.ok(start>0&&end>start);const helpers={exports:{}};
-new Function('exports','deserializeRound','semanticFamily','worldKnowledgeBucket',ts.transpileModule(service.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(helpers.exports,codec.deserializeRound,load('lib/gameRules.ts').semanticFamily,load('lib/categoryGeneration.ts').worldKnowledgeBucket);
+const generation = load('lib/categoryGeneration.ts');
+new Function('exports','deserializeRound','semanticFamily','worldKnowledgeBucket','dailyRotationTheme',ts.transpileModule(service.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(helpers.exports,codec.deserializeRound,load('lib/gameRules.ts').semanticFamily,generation.worldKnowledgeBucket,generation.dailyRotationTheme);
 const fixed=Object.fromEntries(rows.filter(r=>r.difficulty!=='normal').map(r=>[r.difficulty,codec.deserializeRound(r.board_payload)]));
 assert.ok(fixed.easy&&fixed.expert);
 const g=generateDailyTrioFromLoadedCatalog(countries,date,loaded,fixed,'HISTORY-REPAIR',{

@@ -9,7 +9,7 @@ import {
   type RoundSnapshot,
 } from "./challengeCodec";
 import { DAILY_DIFFICULTIES, semanticFamily, type DailyDifficulty } from "./gameRules";
-import { worldKnowledgeBucket, type CategoryExposure } from "./categoryGeneration";
+import { dailyRotationTheme, worldKnowledgeBucket, type CategoryExposure, type DailyRotationTheme } from "./categoryGeneration";
 import { validateDailyTrio, dailyTrioPreferenceWarnings, type DailyTrioLike } from "./dailyTrioRules";
 import { acquireDailyGenerationLock, releaseDailyGenerationLock } from "./dailyGenerationLock";
 import { generateDailyTrio } from "./puzzleEngine";
@@ -167,7 +167,8 @@ export function packStoredRows(rows: StoredDailyRow[]): PackedDailyTrio {
 
 export function recentCountryExposureFromRows(rows: StoredDailyRow[], maxDays = 7) {
   const dates = [...new Set(rows.map((row) => row.challenge_date))].sort().reverse().slice(0, maxDays);
-  const dateWeights = new Map(dates.map((value, index) => [value, Math.max(1, maxDays - index)]));
+  const recentDays = Math.min(7, maxDays);
+  const dateWeights = new Map(dates.map((value, index) => [value, index < recentDays ? recentDays - index : .75]));
   const exposure: Record<string, number> = {};
   for (const row of rows) {
     const weight = dateWeights.get(row.challenge_date);
@@ -191,6 +192,7 @@ export function recentCategoryExposureFromRows(rows: StoredDailyRow[], maxDays =
     return [value, weight] as const;
   }));
   const exposure: CategoryExposure = { category: {}, family: {}, bucket: {} };
+  const themeDates = new Map<DailyRotationTheme, Set<string>>();
   for (const row of rows) {
     const weight = dateWeights.get(row.challenge_date);
     if (!weight || !row.board_payload) continue;
@@ -199,7 +201,13 @@ export function recentCategoryExposureFromRows(rows: StoredDailyRow[], maxDays =
       for (const dataset of round.categories) {
         const category = dataset.category;
         const family = semanticFamily(category);
-        const bucket = worldKnowledgeBucket(category);
+        const bucket = worldKnowledgeBucket(category, true);
+        const theme = dailyRotationTheme(category);
+        if (theme) {
+          const seen = themeDates.get(theme) ?? new Set<string>();
+          seen.add(row.challenge_date);
+          themeDates.set(theme, seen);
+        }
         exposure.category[category.id] = Math.max(exposure.category[category.id] ?? 0, weight);
         exposure.family[family] = (exposure.family[family] ?? 0) + weight;
         exposure.bucket[bucket] = (exposure.bucket[bucket] ?? 0) + weight;
@@ -208,6 +216,7 @@ export function recentCategoryExposureFromRows(rows: StoredDailyRow[], maxDays =
       // Category repetition is a soft preference. Malformed legacy rows never block Daily generation.
     }
   }
+  exposure.themeDays = Object.fromEntries([...themeDates].map(([theme, seen]) => [theme, seen.size]));
   return exposure;
 }
 
@@ -218,9 +227,9 @@ async function loadRecentCategoryExposure(admin: any, beforeDate: string) {
     .lt("challenge_date", beforeDate)
     .not("board_payload", "is", null)
     .order("challenge_date", { ascending: false })
-    .limit(189);
+    .limit(84);
   if (error) return { category: {}, family: {}, bucket: {} } as CategoryExposure;
-  return recentCategoryExposureFromRows((data ?? []) as StoredDailyRow[]);
+  return recentCategoryExposureFromRows((data ?? []) as StoredDailyRow[], 28);
 }
 
 async function loadRecentCountryExposure(admin: any, beforeDate: string) {
@@ -230,9 +239,9 @@ async function loadRecentCountryExposure(admin: any, beforeDate: string) {
     .lt("challenge_date", beforeDate)
     .not("board_payload", "is", null)
     .order("challenge_date", { ascending: false })
-    .limit(63);
+    .limit(84);
   if (error) return {};
-  return recentCountryExposureFromRows((data ?? []) as StoredDailyRow[]);
+  return recentCountryExposureFromRows((data ?? []) as StoredDailyRow[], 28);
 }
 
 export async function loadLatestCompleteFallback(admin: any, beforeDate: string) {

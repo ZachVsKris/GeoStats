@@ -22,9 +22,10 @@ const start = service.indexOf('export function recentCountryExposureFromRows');
 const end = service.indexOf('async function loadRecentCategoryExposure', start);
 assert.ok(start > 0 && end > start);
 const helpers = { exports: {} };
-new Function('exports','deserializeRound','semanticFamily','worldKnowledgeBucket', ts.transpileModule(service.slice(start,end), {
+const generation = load('lib/categoryGeneration.ts');
+new Function('exports','deserializeRound','semanticFamily','worldKnowledgeBucket','dailyRotationTheme', ts.transpileModule(service.slice(start,end), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText)(helpers.exports,codec.deserializeRound,load('lib/gameRules.ts').semanticFamily,load('lib/categoryGeneration.ts').worldKnowledgeBucket);
+}).outputText)(helpers.exports,codec.deserializeRound,load('lib/gameRules.ts').semanticFamily,generation.worldKnowledgeBucket,generation.dailyRotationTheme);
 const datasets = rows.filter(r => r.computed_playable_v16_2 && r.enabled && r.eligible_daily).map(row => {
   const category = buildPlayableCategoryCatalog([row])[0]; assert.ok(category, row.id);
   const observations = values[row.id].map(([countryId,value]) => ({ countryId, countryName: countries.find(c => c.id === countryId)?.name || countryId, value: Number(value), year: String(row.common_year) }));

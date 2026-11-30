@@ -72,7 +72,7 @@ async function main() {
   const historyEnd = service.indexOf('async function loadRecentCategoryExposure', historyStart);
   assert.ok(historyStart > 0 && historyEnd > historyStart);
   const historyModule = { exports: {} };
-  const { categoryRecencyPenalty, dailyRotationTheme, isFamiliarCategory, worldKnowledgeBucket } = load('lib/categoryGeneration.ts');
+  const { categoryRecencyPenalty, dailyFreshCategoryBonus, dailyRotationTheme, isFamiliarCategory, worldKnowledgeBucket } = load('lib/categoryGeneration.ts');
   new Function('exports', 'deserializeRound', 'semanticFamily', 'worldKnowledgeBucket', 'dailyRotationTheme', ts.transpileModule(service.slice(historyStart, historyEnd), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)(historyModule.exports, deserializeRound, load('lib/gameRules.ts').semanticFamily, worldKnowledgeBucket, dailyRotationTheme);
   assert.equal(Object.keys(historyModule.exports.recentCountryExposureFromRows([historicalRow])).length, 8);
   assert.equal(Object.keys(historyModule.exports.recentCategoryExposureFromRows([historicalRow]).category).length, 6);
@@ -85,6 +85,13 @@ async function main() {
   }));
   const recent = historyModule.exports.recentCategoryExposureFromRows([...month, ...dates], 28);
   assert.equal(recent.themeDays['development-milestone'], 4, 'count distinct dates across modes and exclude day 29');
+  const tea = { id: 'faostat-fbs:tea' };
+  const other = { id: 'faostat:0111:5510' };
+  assert.ok(dailyFreshCategoryBonus(tea, recent) > dailyFreshCategoryBonus(other, recent));
+  assert.ok(dailyFreshCategoryBonus(other, recent) > 0, 'the wider pool of underused questions still gets a boost');
+  assert.equal(dailyFreshCategoryBonus(tea, {...recent, category: {...recent.category, [tea.id]: 1.25}}), 0);
+  assert.equal(dailyFreshCategoryBonus(tea), 0, 'no history in Random mode');
+  assert.equal(dailyFreshCategoryBonus(tea, historyModule.exports.recentCategoryExposureFromRows(month, 28)), 0, 'no boost on a missing history');
   const milestone = historicalRound.categories.find(({category}) => dailyRotationTheme(category)).category;
   assert.ok(categoryRecencyPenalty(milestone, {...recent, themeDays: {'development-milestone': 14}}) >
     categoryRecencyPenalty(milestone, recent), 'frequent related questions should incur extra rotation pressure');

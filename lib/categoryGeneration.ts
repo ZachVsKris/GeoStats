@@ -30,6 +30,7 @@ export type CategoryExposure = {
   family: Record<string, number>;
   bucket: Record<string, number>;
   themeDays?: Partial<Record<DailyRotationTheme, number>>;
+  hasHistory?: boolean;
 };
 
 export const EMPTY_CATEGORY_EXPOSURE: CategoryExposure = { category: {}, family: {}, bucket: {} };
@@ -82,6 +83,15 @@ function dailyThemePenalty(category: Category, exposure?: CategoryExposure) {
 export function dailyFamiliarityBonus(familiarCount: number, difficulty: DailyDifficulty) {
   if (familiarCount < 1) return 0;
   return 15 + (difficulty === "expert" && familiarCount >= 2 ? 14 : 0);
+}
+
+const DAILY_FEATURED_ROTATION = new Set(["faostat-fbs:tea", "faostat:0113:5510", "faostat:0112:5510"]);
+
+/** Give long-unseen approved questions a turn, with a stronger nudge for owner picks. */
+export function dailyFreshCategoryBonus(category: Category, exposure?: CategoryExposure) {
+  if (!exposure?.hasHistory || (exposure.category[category.id] ?? 0) > 0) return 0;
+  if (DAILY_FEATURED_ROTATION.has(category.id)) return 18;
+  return dailyRotationTheme(category) ? 0 : 4;
 }
 
 function positiveScore(value: number | undefined, fallback: number) {

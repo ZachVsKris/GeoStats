@@ -28,7 +28,7 @@ import {
 import { generationProfiles } from "./generationProfiles";
 import { candidateKeepsValuesSeparated } from "./roundValueRules";
 import {
-  anchorExposureScore, bucketSpreadScore, categoryAppealBonus, categoryRecencyPenalty, categorySubsetExposureBoost, dailyFamiliarityBonus, familiarBoardBonus, isFamiliarCategory, priorityScore, worldKnowledgeBucket,
+  anchorExposureScore, bucketSpreadScore, categoryAppealBonus, categoryRecencyPenalty, categorySubsetExposureBoost, dailyFamiliarityBonus, dailyFreshCategoryBonus, familiarBoardBonus, isFamiliarCategory, priorityScore, worldKnowledgeBucket,
   type CategoryExposure,
 } from "./categoryGeneration";
 import { loadCachedPuzzleWarehouseSnapshot } from "./puzzleWarehouseSnapshot";
@@ -177,7 +177,19 @@ function weightedAnchorSample(
         ...entry, datasets: entry.datasets.filter((dataset) => isFamiliarCategory(dataset.category)),
       })).filter((entry) => entry.datasets.length)
       : [];
-    const buckets = familiarBuckets.length ? familiarBuckets : availableBuckets;
+    // Try one fresh question as a starting point alongside the regular sample.
+    // Prefer the featured set while it has unseen, eligible choices.
+    const freshBuckets = recentCategoryExposure && picked.length === 1
+      ? availableBuckets.map((entry) => ({
+        ...entry, datasets: entry.datasets.filter((dataset) => dailyFreshCategoryBonus(dataset.category, recentCategoryExposure) > 0),
+      })).filter((entry) => entry.datasets.length)
+      : [];
+    const featuredBuckets = freshBuckets.map((entry) => ({
+      ...entry, datasets: entry.datasets.filter((dataset) => dailyFreshCategoryBonus(dataset.category, recentCategoryExposure) > 4),
+    })).filter((entry) => entry.datasets.length);
+    const buckets = familiarBuckets.length ? familiarBuckets
+      : featuredBuckets.length ? featuredBuckets
+      : freshBuckets.length ? freshBuckets : availableBuckets;
 
     const bucketWeights = buckets.map((entry) => {
       const observed = Math.max(0, recentCategoryExposure?.bucket[entry.bucket] ?? 0);
@@ -368,6 +380,7 @@ function optionScore(
     + (selectedSources.has(category.source) ? 0 : 7)
     + priorityScore(category, config.difficulty, Boolean(recentCategoryExposure))
     + categoryAppealBonus(category)
+    + dailyFreshCategoryBonus(category, recentCategoryExposure)
     + (familiarBefore === undefined ? 0
       : dailyFamiliarityBonus(familiarBefore + 1, config.difficulty) - dailyFamiliarityBonus(familiarBefore, config.difficulty))
     + bucketSpreadScore([...selected.map((item) => item.category), category], Boolean(recentCategoryExposure)) * .55
@@ -699,6 +712,8 @@ function candidateFromRound(
 ): RoundCandidate {
   const familiarCount = recentCategoryExposure && difficulty
     ? round.categories.filter(({ category }) => isFamiliarCategory(category)).length : 0;
+  // A single strong freshness nudge is enough; don't reward stacking obscure questions.
+  const freshBonus = Math.max(0, ...round.categories.map(({ category }) => dailyFreshCategoryBonus(category, recentCategoryExposure)));
   // Preserve one recognizable entry point while rotating the other countries.
   // Population is only a proxy, so this is a bonus rather than an eligibility rule.
   const familiarCountryBonus = recentCountryExposure && round.bank.some((country) => (country.population ?? 0) >= 50_000_000)
@@ -707,7 +722,7 @@ function candidateFromRound(
   return {
     round,
     score: score - recentCountryPenalty(round, recentCountryExposure) - recentCategoryPenalty(round, recentCategoryExposure)
-      + (difficulty ? dailyFamiliarityBonus(familiarCount, difficulty) : 0) + familiarCountryBonus,
+      + (difficulty ? dailyFamiliarityBonus(familiarCount, difficulty) : 0) + familiarCountryBonus + freshBonus,
     categorySignature: round.categories.map((dataset) => dataset.category.id).sort().join("|"),
     countrySignature: round.bank.map((country) => country.id).sort().join("|"),
   };

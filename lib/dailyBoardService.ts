@@ -217,6 +217,7 @@ export function recentCategoryExposureFromRows(rows: StoredDailyRow[], maxDays =
     }
   }
   exposure.themeDays = Object.fromEntries([...themeDates].map(([theme, seen]) => [theme, seen.size]));
+  exposure.hasHistory = Object.keys(exposure.category).length > 0;
   return exposure;
 }
 
